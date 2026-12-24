@@ -29,7 +29,12 @@ def chat_endpoint(payload: ChatRequest) -> StreamingResponse:
         )
 
     return StreamingResponse(
-        stream_chat_response(repo, payload.message, payload.history),
+        stream_chat_response(
+            repo,
+            payload.message,
+            payload.history,
+            api_key=payload.api_key,
+        ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )

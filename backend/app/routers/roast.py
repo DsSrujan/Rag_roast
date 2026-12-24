@@ -33,6 +33,7 @@ def roast_endpoint(payload: RoastRequest) -> StreamingResponse:
             repo,
             intensity=payload.intensity,
             anonymise=payload.anonymise,
+            api_key=payload.api_key,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,

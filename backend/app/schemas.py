@@ -127,6 +127,7 @@ class ChatRequest(BaseModel):
     repo_id: int
     message: str = Field(..., min_length=1, max_length=4000)
     history: list[ChatMessage] = Field(default_factory=list)
+    api_key: str | None = Field(default=None, max_length=300)
 
 
 class RoastRequest(BaseModel):
@@ -135,6 +136,7 @@ class RoastRequest(BaseModel):
     repo_id: int
     intensity: Literal["Mild", "Medium", "Brutal"] = "Medium"
     anonymise: bool = False
+    api_key: str | None = Field(default=None, max_length=300)
 
     @field_validator("intensity", mode="before")
     @classmethod

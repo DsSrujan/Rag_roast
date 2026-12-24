@@ -1,0 +1,9 @@
+# Lightweight production requirements for Render Free Tier (512 MB RAM).
+# Uses Supabase Postgres + pgvector and Hugging Face Inference API (no PyTorch or ChromaDB).
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.32.0,<1.0.0
+pydantic>=2.9.0,<3.0.0
+python-dotenv>=1.0.1,<2.0.0
+groq>=0.13.0,<2.0.0
+httpx>=0.27.0,<1.0.0
+psycopg[binary,pool]>=3.2.0,<4.0.0

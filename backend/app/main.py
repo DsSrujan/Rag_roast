@@ -15,6 +15,7 @@ from app.routers.repos import router as repos_router
 from app.routers.roast import router as roast_router
 from app.routers.rooms import router as rooms_router
 from app.routers.rooms import ws_router as rooms_ws_router
+from app.vector_store import get_embedding_backend
 
 
 @asynccontextmanager
@@ -34,6 +35,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.frontend_origins,
+    allow_origin_regex=settings.frontend_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -53,5 +55,6 @@ def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "database": db_status,
+        "embeddings": get_embedding_backend(),
         "groq_configured": bool(settings.groq_api_key),
     }

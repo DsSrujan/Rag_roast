@@ -19,7 +19,11 @@ from app.tools import (
     execute_roast_tool,
 )
 
-MAX_HISTORY_TURNS = 10
+MAX_HISTORY_TURNS = 6
+MAX_HISTORY_TURN_CHARS = 800
+MAX_LOOP_CHARS = 11_000
+MAX_SYNTHESIS_BUDGET = 7_500
+MAX_OUTPUT_TOKENS = 1_400
 
 INTENSITY_GUIDE = {
     "Mild": (
@@ -42,7 +46,10 @@ def format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _get_groq_client() -> Groq | None:
+def _get_groq_client(api_key_override: str | None = None) -> Groq | None:
+    custom = (api_key_override or "").strip()
+    if custom:
+        return Groq(api_key=custom)
     api_key = (os.getenv("GROQ_API_KEY") or settings.groq_api_key or "").strip()
     if not api_key or api_key == "your_groq_api_key_here":
         return None
@@ -71,6 +78,7 @@ def _stream_groq_turn(
         "model": settings.groq_model,
         "messages": messages,
         "temperature": temperature,
+        "max_tokens": MAX_OUTPUT_TOKENS,
         "stream": True,
     }
     if tools:
@@ -123,7 +131,38 @@ def _stream_groq_turn(
     yield ("_turn_end", "".join(text_parts), ordered_tool_calls)
 
 
-def _build_synthesis_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _message_chars(messages: list[dict[str, Any]]) -> int:
+    return sum(len(str(m.get("content") or "")) for m in messages)
+
+
+def _compact_loop_messages(
+    messages: list[dict[str, Any]],
+    max_chars: int = MAX_LOOP_CHARS,
+) -> None:
+    """Trim oldest tool outputs in-place so multi-step loops stay under Groq's 8K TPM cap."""
+    if _message_chars(messages) <= max_chars:
+        return
+
+    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for cap in (800, 350):
+        for idx in tool_indices[:-1]:
+            if _message_chars(messages) <= max_chars:
+                return
+            content = str(messages[idx].get("content") or "")
+            if len(content) > cap:
+                messages[idx]["content"] = content[:cap] + "... [truncated]"
+
+    if _message_chars(messages) > max_chars and tool_indices:
+        last_idx = tool_indices[-1]
+        content = str(messages[last_idx].get("content") or "")
+        if len(content) > 3_500:
+            messages[last_idx]["content"] = content[:3_500] + "... [truncated]"
+
+
+def _build_synthesis_messages(
+    messages: list[dict[str, Any]],
+    budget: int = MAX_SYNTHESIS_BUDGET,
+) -> list[dict[str, Any]]:
     """Flatten tool_calls/tool messages into plain evidence so tools=None synthesis never emits a tool call."""
     clean: list[dict[str, Any]] = []
     evidence: list[str] = []
@@ -143,13 +182,13 @@ def _build_synthesis_messages(messages: list[dict[str, Any]]) -> list[dict[str, 
 
     if evidence:
         trimmed: list[str] = []
-        budget = 10_000
+        remaining = budget
         for item in reversed(evidence):
-            snippet = item[:4_500]
-            if budget - len(snippet) < 0 and trimmed:
+            snippet = item[:3_500]
+            if remaining - len(snippet) < 0 and trimmed:
                 break
             trimmed.append(snippet)
-            budget -= len(snippet)
+            remaining -= len(snippet)
         evidence_block = "\n\n---\n\n".join(reversed(trimmed))
         clean.append(
             {
@@ -173,14 +212,16 @@ def _run_bounded_agent_events(
     tool_executor: Callable[[str, dict[str, Any]], ToolExecutionResult],
     temperature: float,
     emit_citations: bool = False,
+    api_key: str | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Run a bounded plain-Python Groq tool-calling loop and yield (event, data) pairs."""
-    client = _get_groq_client()
+    client = _get_groq_client(api_key)
     if client is None:
         yield (
             "error",
             {
-                "message": "GROQ_API_KEY is not configured. Add it to backend/.env and restart the backend."
+                "message": "No Groq API key configured. Paste your own Groq API key or set GROQ_API_KEY in backend/.env.",
+                "needs_api_key": True,
             },
         )
         return
@@ -191,10 +232,13 @@ def _run_bounded_agent_events(
     tool_results_count = 0
     validation_retries = 0
 
+    synthesis_budget = MAX_SYNTHESIS_BUDGET
+
     try:
         for step in range(1, max_steps + 1):
             assistant_text = ""
             tool_calls: list[dict[str, Any]] = []
+            _compact_loop_messages(messages)
 
             try:
                 for item in _stream_groq_turn(
@@ -210,6 +254,16 @@ def _run_bounded_agent_events(
                         yield (item[0], item[1])
             except Exception as turn_exc:
                 err_lower = str(turn_exc).lower()
+                is_size_err = (
+                    "request too large" in err_lower
+                    or "413" in err_lower
+                    or "rate_limit_exceeded" in err_lower
+                )
+                if is_size_err and tool_results_count > 0:
+                    synthesis_budget = 4_500
+                    needs_final_synthesis = True
+                    break
+
                 is_tool_schema_err = (
                     "tool call validation failed" in err_lower
                     or "tool_use_failed" in err_lower
@@ -294,7 +348,9 @@ def _run_bounded_agent_events(
                 )
 
         if needs_final_synthesis:
-            synthesis_messages = _build_synthesis_messages(messages)
+            synthesis_messages = _build_synthesis_messages(
+                messages, budget=synthesis_budget
+            )
             for item in _stream_groq_turn(
                 client,
                 synthesis_messages,
@@ -305,7 +361,13 @@ def _run_bounded_agent_events(
                     yield (item[0], item[1])
 
     except Exception as exc:
-        yield ("error", {"message": f"LLM streaming failed: {exc}"})
+        yield (
+            "error",
+            {
+                "message": f"LLM streaming failed: {exc}",
+                "needs_api_key": True,
+            },
+        )
         return
 
     if emit_citations and collected_citations:
@@ -342,7 +404,9 @@ def build_chat_messages(
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for turn in history[-MAX_HISTORY_TURNS:]:
-        messages.append({"role": turn.role, "content": turn.content})
+        messages.append(
+            {"role": turn.role, "content": turn.content[:MAX_HISTORY_TURN_CHARS]}
+        )
     messages.append({"role": "user", "content": user_message})
     return messages
 
@@ -389,6 +453,8 @@ def stream_chat_events(
     repo: dict[str, Any],
     user_message: str,
     history: list[ChatMessage],
+    *,
+    api_key: str | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield structured (event, data) tuples for Chat Mode (used by SSE & WebSockets)."""
     messages = build_chat_messages(repo, user_message, history)
@@ -399,6 +465,7 @@ def stream_chat_events(
         tool_executor=lambda name, args: execute_chat_tool(repo, name, args),
         temperature=0.2,
         emit_citations=True,
+        api_key=api_key,
     )
 
 
@@ -406,6 +473,8 @@ def stream_chat_response(
     repo: dict[str, Any],
     user_message: str,
     history: list[ChatMessage],
+    *,
+    api_key: str | None = None,
 ) -> Iterator[str]:
     """Stream SSE frames for Chat Mode with Python-verified GitHub citations."""
     messages = build_chat_messages(repo, user_message, history)
@@ -416,6 +485,7 @@ def stream_chat_response(
         tool_executor=lambda name, args: execute_chat_tool(repo, name, args),
         temperature=0.2,
         emit_citations=True,
+        api_key=api_key,
     )
 
 
@@ -424,6 +494,7 @@ def stream_roast_response(
     *,
     intensity: str,
     anonymise: bool,
+    api_key: str | None = None,
 ) -> Iterator[str]:
     """Stream SSE frames for Roast Mode using real git-habit tool calls."""
     messages = build_roast_messages(repo, intensity=intensity, anonymise=anonymise)
@@ -436,4 +507,5 @@ def stream_roast_response(
         ),
         temperature=0.7,
         emit_citations=False,
+        api_key=api_key,
     )

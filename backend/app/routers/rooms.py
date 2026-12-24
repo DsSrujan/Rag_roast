@@ -72,6 +72,7 @@ async def _run_room_ai_turn(
     raw_content: str,
     triggered_by: str,
     exclude_message_id: int,
+    api_key: str | None = None,
 ) -> None:
     """Stream an AI RAG response over the room WebSocket and persist the result."""
     stream_id = secrets.token_hex(4)
@@ -104,7 +105,9 @@ async def _run_room_ai_turn(
 
         def _worker() -> None:
             try:
-                for event, data in stream_chat_events(repo, prompt, history[-10:]):
+                for event, data in stream_chat_events(
+                    repo, prompt, history[-10:], api_key=api_key
+                ):
                     loop.call_soon_threadsafe(queue.put_nowait, (event, data))
             except Exception as exc:
                 loop.call_soon_threadsafe(
@@ -153,6 +156,7 @@ async def _run_room_ai_turn(
                         "type": "ai_error",
                         "stream_id": stream_id,
                         "message": error_message,
+                        "needs_api_key": bool(data.get("needs_api_key", False)),
                     },
                 )
 
@@ -250,6 +254,7 @@ async def room_websocket_endpoint(websocket: WebSocket, room_id: str) -> None:
             )
 
             if ask_ai:
+                user_api_key = str(payload.get("api_key") or "").strip()[:300] or None
                 asyncio.create_task(
                     _run_room_ai_turn(
                         room_id=room_id,
@@ -257,6 +262,7 @@ async def room_websocket_endpoint(websocket: WebSocket, room_id: str) -> None:
                         raw_content=content,
                         triggered_by=author_name,
                         exclude_message_id=int(saved_msg["id"]),
+                        api_key=user_api_key,
                     )
                 )
     except WebSocketDisconnect:

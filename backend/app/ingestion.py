@@ -41,6 +41,11 @@ IGNORED_DIRS = {
     "vendor",
     ".idea",
     ".vscode",
+    ".gradle",
+    ".kotlin",
+    ".dart_tool",
+    ".cache",
+    "Pods",
     "coverage",
     ".tox",
     ".eggs",
@@ -174,13 +179,18 @@ def _handle_remove_readonly(func: Any, path: str, _exc_info: Any) -> None:
 
 
 def _safe_rmtree(path: Path) -> None:
-    """Remove a directory tree cleanly on Windows, including read-only .git objects."""
+    """Remove a directory tree cleanly on Windows, including read-only .git objects and long paths."""
     if not path.exists():
         return
+    target: Path | str = path
+    if os.name == "nt":
+        resolved = str(path.resolve())
+        if not resolved.startswith("\\\\?\\"):
+            target = f"\\\\?\\{resolved}"
     if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=_handle_remove_readonly)
+        shutil.rmtree(target, onexc=_handle_remove_readonly)
     else:
-        shutil.rmtree(path, onerror=_handle_remove_readonly)
+        shutil.rmtree(target, onerror=_handle_remove_readonly)
 
 
 def _run_git(args: list[str], cwd: Path | None = None, timeout: int = 180) -> str:
@@ -223,6 +233,8 @@ def clone_repository(owner: str, repo: str, canonical_url: str) -> tuple[Path, s
                 "core.hooksPath=/dev/null",
                 "-c",
                 "core.symlinks=false",
+                "-c",
+                "core.longpaths=true",
                 "clone",
                 "--depth",
                 str(settings.clone_depth),

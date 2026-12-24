@@ -62,9 +62,9 @@ def _tool_get_repo_overview(repo: dict[str, Any], _args: dict[str, Any]) -> Tool
         "total_files": repo["total_files"],
         "total_chunks": repo["total_chunks"],
         "total_commits": repo["total_commits"],
-        "file_tree": repo.get("file_tree", "")[:4_000],
-        "readme": repo.get("readme_content", "")[:3_500],
-        "config_summary": repo.get("config_summary", "")[:2_500],
+        "file_tree": repo.get("file_tree", "")[:2_500],
+        "readme": repo.get("readme_content", "")[:2_000],
+        "config_summary": repo.get("config_summary", "")[:1_500],
     }
     return ToolExecutionResult(content=_json_str(overview))
 
@@ -82,7 +82,7 @@ def _tool_search_code(repo: dict[str, Any], args: dict[str, Any]) -> ToolExecuti
     if not query:
         return ToolExecutionResult(content=_json_str({"error": "query is required"}))
 
-    top_k = _clamp_int(args.get("top_k"), default=5, minimum=1, maximum=6)
+    top_k = _clamp_int(args.get("top_k"), default=4, minimum=1, maximum=5)
     hits = search_code_chunks(int(repo["id"]), query, top_k=top_k)
 
     citations: list[dict[str, Any]] = []
@@ -103,7 +103,7 @@ def _tool_search_code(repo: dict[str, Any], args: dict[str, Any]) -> ToolExecuti
                 **citation,
                 "language": hit["language"],
                 "score": hit["score"],
-                "code": hit["document"][:1_200],
+                "code": hit["document"][:900],
             }
         )
 
@@ -118,13 +118,26 @@ def _tool_search_commits(repo: dict[str, Any], args: dict[str, Any]) -> ToolExec
     if not query:
         return ToolExecutionResult(content=_json_str({"error": "query is required"}))
 
-    top_k = _clamp_int(args.get("top_k"), default=8, minimum=1, maximum=15)
+    top_k = _clamp_int(args.get("top_k"), default=6, minimum=1, maximum=8)
     hits = search_commit_messages(int(repo["id"]), query, top_k=top_k)
-    return ToolExecutionResult(content=_json_str({"query": query, "results": hits}))
+    compact = [
+        {
+            "sha": h["sha"][:7],
+            "author_name": h["author_name"],
+            "authored_at": h["authored_at"][:16],
+            "files_changed": h["files_changed"],
+            "insertions": h["insertions"],
+            "deletions": h["deletions"],
+            "score": h["score"],
+            "summary": h["document"][:220],
+        }
+        for h in hits
+    ]
+    return ToolExecutionResult(content=_json_str({"query": query, "results": compact}))
 
 
 def _tool_get_file_hotspots(repo: dict[str, Any], args: dict[str, Any]) -> ToolExecutionResult:
-    limit = _clamp_int(args.get("limit"), default=10, minimum=1, maximum=25)
+    limit = _clamp_int(args.get("limit"), default=8, minimum=1, maximum=12)
     hotspots = query_file_hotspots(int(repo["id"]), limit=limit)
     return ToolExecutionResult(content=_json_str({"hotspots": hotspots}))
 
@@ -134,7 +147,7 @@ def _tool_get_file_history(repo: dict[str, Any], args: dict[str, Any]) -> ToolEx
     if not file_path:
         return ToolExecutionResult(content=_json_str({"error": "file_path is required"}))
 
-    limit = _clamp_int(args.get("limit"), default=15, minimum=1, maximum=30)
+    limit = _clamp_int(args.get("limit"), default=10, minimum=1, maximum=15)
     repo_id = int(repo["id"])
 
     with get_connection() as conn:
@@ -158,7 +171,7 @@ def _tool_get_file_history(repo: dict[str, Any], args: dict[str, Any]) -> ToolEx
                        cf.file_path, cf.insertions, cf.deletions
                 FROM commit_files cf
                 JOIN commits c ON c.id = cf.commit_id
-                WHERE cf.repo_id = ? AND cf.file_path LIKE ?
+                WHERE cf.repo_id = ? AND LOWER(cf.file_path) LIKE LOWER(?)
                 ORDER BY c.authored_at DESC
                 LIMIT ?;
                 """,
@@ -226,7 +239,7 @@ def _tool_get_commit_stats(
             (repo_id,),
         ).fetchone()
 
-    contributors = get_contributor_stats(repo_id, anonymise=anonymise, limit=15)
+    contributors = get_contributor_stats(repo_id, anonymise=anonymise, limit=8)
     payload = {
         "repo": f"{repo['owner']}/{repo['name']}",
         "anonymised": anonymise,
@@ -255,9 +268,9 @@ def _tool_find_bad_messages(
     *,
     anonymise: bool,
 ) -> ToolExecutionResult:
-    limit = _clamp_int(args.get("limit"), default=15, minimum=1, maximum=25)
+    limit = _clamp_int(args.get("limit"), default=8, minimum=1, maximum=12)
     repo_id = int(repo["id"])
-    cursed = get_cursed_commits(repo_id, anonymise=anonymise, limit=40)
+    cursed = get_cursed_commits(repo_id, anonymise=anonymise, limit=30)
 
     message_focused = [
         c
@@ -268,7 +281,17 @@ def _tool_find_bad_messages(
             for reason in ("vague", "Minimal", "Chaotic", "ALL-CAPS", "punctuation")
         )
     ]
-    selected = (message_focused or cursed)[:limit]
+    selected = [
+        {
+            "short_sha": c["short_sha"],
+            "author_name": c["author_name"],
+            "hour": c["hour"],
+            "message": c["message"][:120],
+            "curse_score": c["curse_score"],
+            "reasons": c["reasons"],
+        }
+        for c in (message_focused or cursed)[:limit]
+    ]
     return ToolExecutionResult(content=_json_str({"bad_message_commits": selected}))
 
 
@@ -278,7 +301,7 @@ def _tool_get_late_night_commits(
     *,
     anonymise: bool,
 ) -> ToolExecutionResult:
-    limit = _clamp_int(args.get("limit"), default=15, minimum=1, maximum=25)
+    limit = _clamp_int(args.get("limit"), default=8, minimum=1, maximum=12)
     repo_id = int(repo["id"])
     alias_map = build_author_alias_map(repo_id) if anonymise else None
 
@@ -303,13 +326,13 @@ def _tool_get_late_night_commits(
             "author_name": alias_map.get(r["author_name"], "Dev ?")
             if alias_map
             else r["author_name"],
-            "authored_at": r["authored_at"],
+            "authored_at": r["authored_at"][:16],
             "weekday": WEEKDAY_LABELS[int(r["weekday"])],
             "hour": int(r["hour"]),
             "files_changed": int(r["files_changed"]),
             "insertions": int(r["insertions"]),
             "deletions": int(r["deletions"]),
-            "message": (r["message"] or "").splitlines()[0][:160],
+            "message": (r["message"] or "").splitlines()[0][:120],
         }
         for r in rows
     ]
@@ -322,7 +345,7 @@ def _tool_get_big_commits(
     *,
     anonymise: bool,
 ) -> ToolExecutionResult:
-    limit = _clamp_int(args.get("limit"), default=10, minimum=1, maximum=25)
+    limit = _clamp_int(args.get("limit"), default=8, minimum=1, maximum=12)
     repo_id = int(repo["id"])
     alias_map = build_author_alias_map(repo_id) if anonymise else None
 
@@ -346,12 +369,12 @@ def _tool_get_big_commits(
             "author_name": alias_map.get(r["author_name"], "Dev ?")
             if alias_map
             else r["author_name"],
-            "authored_at": r["authored_at"],
+            "authored_at": r["authored_at"][:16],
             "files_changed": int(r["files_changed"]),
             "insertions": int(r["insertions"]),
             "deletions": int(r["deletions"]),
             "total_diff": int(r["total_diff"]),
-            "message": (r["message"] or "").splitlines()[0][:160],
+            "message": (r["message"] or "").splitlines()[0][:120],
         }
         for r in rows
     ]
