@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import traceback
+
 from fastapi import APIRouter, HTTPException, Query, status
 
 from app.analytics import get_repo_stats
@@ -16,10 +18,17 @@ router = APIRouter(prefix="/api/repos", tags=["repos"])
 @router.post("", response_model=RepoSummary, status_code=status.HTTP_201_CREATED)
 def ingest_repo_endpoint(payload: IngestRepoRequest) -> RepoSummary:
     """Validate, clone, and index a public GitHub repository."""
+    print(f"[ingest] Request received for {payload.url}", flush=True)
     try:
         repo = ingest_repository(payload.url)
     except IngestionError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Repository ingestion failed: {exc}",
+        ) from exc
     return RepoSummary(**repo)
 
 

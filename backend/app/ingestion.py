@@ -426,11 +426,16 @@ def ingest_repository(raw_url: str) -> dict[str, Any]:
 
     repo_dir, default_branch = clone_repository(owner, repo_name, canonical_url)
     try:
+        print(f"[ingest] Cloned {owner}/{repo_name} ({default_branch}), parsing files & commits...", flush=True)
         eligible_files, file_tree, readme_content, config_summary = (
             collect_files_and_overview(repo_dir)
         )
         commits = parse_git_log(repo_dir)
         chunks = chunk_repository_files(repo_dir, eligible_files)
+        print(
+            f"[ingest] Parsed {len(eligible_files)} files, {len(chunks)} chunks, {len(commits)} commits; saving DB...",
+            flush=True,
+        )
 
         repo_record = save_repo_ingestion(
             owner=owner,
@@ -447,8 +452,10 @@ def ingest_repository(raw_url: str) -> dict[str, Any]:
         )
         repo_id = int(repo_record["id"])
         try:
+            print(f"[ingest] Embedding {len(chunks)} chunks and {len(commits)} commits...", flush=True)
             index_code_chunks(repo_id, chunks)
             index_commits(repo_id, commits)
+            print(f"[ingest] Completed repo_id={repo_id} ({owner}/{repo_name})", flush=True)
         except Exception:
             delete_repo(repo_id)
             raise

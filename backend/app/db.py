@@ -249,7 +249,14 @@ def save_repo_ingestion(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Persist repository overview, commits, and commit files atomically."""
-    pg_mode = is_postgres(db_path)
+    unique_commits: list[dict[str, Any]] = []
+    seen_shas: set[str] = set()
+    for commit in commits:
+        sha = commit["sha"]
+        if sha not in seen_shas:
+            seen_shas.add(sha)
+            unique_commits.append(commit)
+
     with get_connection(db_path) as conn:
         conn.execute(
             """
@@ -284,7 +291,7 @@ def save_repo_ingestion(
                 config_summary,
                 total_files,
                 total_chunks,
-                len(commits),
+                len(unique_commits),
             ),
         )
         repo_row = conn.execute("SELECT * FROM repos WHERE url = ?;", (url,)).fetchone()
@@ -292,37 +299,44 @@ def save_repo_ingestion(
 
         conn.execute("DELETE FROM commits WHERE repo_id = ?;", (repo_id,))
 
-        for commit in commits:
-            insert_sql = """
+        if unique_commits:
+            commit_rows = [
+                (
+                    repo_id,
+                    c["sha"],
+                    c["author_name"],
+                    c["author_email"],
+                    c["authored_at"],
+                    c["weekday"],
+                    c["hour"],
+                    c["message"],
+                    c["files_changed"],
+                    c["insertions"],
+                    c["deletions"],
+                )
+                for c in unique_commits
+            ]
+            conn.executemany(
+                """
                 INSERT INTO commits (
                     repo_id, sha, author_name, author_email, authored_at,
                     weekday, hour, message, files_changed, insertions, deletions
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """
-            params = (
-                repo_id,
-                commit["sha"],
-                commit["author_name"],
-                commit["author_email"],
-                commit["authored_at"],
-                commit["weekday"],
-                commit["hour"],
-                commit["message"],
-                commit["files_changed"],
-                commit["insertions"],
-                commit["deletions"],
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                commit_rows,
             )
-            if pg_mode:
-                inserted = conn.execute(f"{insert_sql} RETURNING id;", params).fetchone()
-                commit_id = int(inserted["id"])
-            else:
-                cur = conn.execute(f"{insert_sql};", params)
-                commit_id = int(cur.lastrowid)
+            sha_rows = conn.execute(
+                "SELECT id, sha FROM commits WHERE repo_id = ?;",
+                (repo_id,),
+            ).fetchall()
+            sha_to_id = {row["sha"]: int(row["id"]) for row in sha_rows}
 
             file_rows = [
-                (commit_id, repo_id, f["file_path"], f["insertions"], f["deletions"])
-                for f in commit["files"]
+                (sha_to_id[c["sha"]], repo_id, f["file_path"], f["insertions"], f["deletions"])
+                for c in unique_commits
+                if c["sha"] in sha_to_id
+                for f in c["files"]
             ]
             if file_rows:
                 conn.executemany(

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import traceback
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.db import check_db_health, init_db
@@ -46,6 +48,16 @@ app.include_router(chat_router)
 app.include_router(roast_router)
 app.include_router(rooms_router)
 app.include_router(rooms_ws_router)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
+    """Ensure unexpected backend errors stay inside CORSMiddleware with a clear JSON message."""
+    traceback.print_exc()
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal server error: {exc}"},
+    )
 
 
 @app.get("/api/health")

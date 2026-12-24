@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 import threading
+import time
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -55,6 +57,43 @@ def _pool_hf_embedding(item: Any) -> list[float]:
     return _l2_normalize([float(x) for x in item])
 
 
+def _encode_hf_batch(
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    batch: list[str],
+) -> list[list[float]]:
+    """Request one embedding batch from Hugging Face Router API with transient retry."""
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            resp = client.post(
+                url,
+                headers=headers,
+                json={"inputs": batch, "options": {"wait_for_model": True}},
+            )
+            if resp.status_code in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Hugging Face Inference API error ({resp.status_code}): {resp.text[:300]}"
+                )
+            data = resp.json()
+            if not isinstance(data, list) or len(data) != len(batch):
+                raise RuntimeError(
+                    f"Unexpected Hugging Face embedding response shape: {type(data)}"
+                )
+            return [_pool_hf_embedding(row) for row in data]
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Hugging Face Inference API request failed: {exc}") from exc
+    raise RuntimeError(f"Hugging Face Inference API failed after retries: {last_err}")
+
+
 def _encode_via_hf_api(texts: list[str]) -> list[list[float]]:
     """Embed texts remotely using Hugging Face Router Inference API (~0 MB local RAM)."""
     token = _get_hf_token()
@@ -68,27 +107,23 @@ def _encode_via_hf_api(texts: list[str]) -> list[list[float]]:
         f"{settings.embedding_model}/pipeline/feature-extraction"
     )
     headers = {"Authorization": f"Bearer {token}"}
-    vectors: list[list[float]] = []
+    batches = [
+        texts[start : start + HF_EMBED_BATCH_SIZE]
+        for start in range(0, len(texts), HF_EMBED_BATCH_SIZE)
+    ]
 
     with httpx.Client(timeout=60.0) as client:
-        for start in range(0, len(texts), HF_EMBED_BATCH_SIZE):
-            batch = texts[start : start + HF_EMBED_BATCH_SIZE]
-            resp = client.post(
-                url,
-                headers=headers,
-                json={"inputs": batch, "options": {"wait_for_model": True}},
-            )
-            if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"Hugging Face Inference API error ({resp.status_code}): {resp.text[:300]}"
-                )
-            data = resp.json()
-            if not isinstance(data, list) or len(data) != len(batch):
-                raise RuntimeError(
-                    f"Unexpected Hugging Face embedding response shape: {type(data)}"
-                )
-            vectors.extend(_pool_hf_embedding(row) for row in data)
+        if len(batches) <= 1:
+            return _encode_hf_batch(client, url, headers, batches[0]) if batches else []
 
+        with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
+            batch_vectors = list(
+                pool.map(lambda b: _encode_hf_batch(client, url, headers, b), batches)
+            )
+
+    vectors: list[list[float]] = []
+    for part in batch_vectors:
+        vectors.extend(part)
     return vectors
 
 
@@ -227,27 +262,24 @@ def delete_repo_vectors(repo_id: int) -> None:
 def index_code_chunks(repo_id: int, chunks: list[dict[str, Any]]) -> int:
     """Replace and embed all code chunks for a repository."""
     if is_postgres():
-        rows: list[tuple[Any, ...]] = []
-        for start in range(0, len(chunks), UPSERT_BATCH_SIZE):
-            batch = chunks[start : start + UPSERT_BATCH_SIZE]
-            documents = [item["document"] for item in batch]
-            embeddings = _encode_passages(documents)
-            for item, doc, vec in zip(batch, documents, embeddings):
-                rows.append(
-                    (
-                        repo_id,
-                        item["file_path"],
-                        item["symbol"],
-                        int(item["start_line"]),
-                        int(item["end_line"]),
-                        item["language"],
-                        doc,
-                        _vector_literal(vec),
-                    )
-                )
+        documents = [item["document"] for item in chunks]
+        embeddings = _encode_passages(documents)
+        rows = [
+            (
+                repo_id,
+                item["file_path"],
+                item["symbol"],
+                int(item["start_line"]),
+                int(item["end_line"]),
+                item["language"],
+                doc,
+                _vector_literal(vec),
+            )
+            for item, doc, vec in zip(chunks, documents, embeddings)
+        ]
         with get_connection() as conn:
             conn.execute("DELETE FROM code_chunks WHERE repo_id = ?;", (repo_id,))
-            if rows:
+            for start in range(0, len(rows), 250):
                 conn.executemany(
                     """
                     INSERT INTO code_chunks (
@@ -256,7 +288,7 @@ def index_code_chunks(repo_id: int, chunks: list[dict[str, Any]]) -> int:
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?::vector);
                     """,
-                    rows,
+                    rows[start : start + 250],
                 )
         return len(chunks)
 
@@ -301,33 +333,30 @@ def index_commits(repo_id: int, commits: list[dict[str, Any]]) -> int:
     """Replace and embed all commit messages for a repository."""
     valid_commits = [c for c in commits if c.get("message")]
     if is_postgres():
-        rows: list[tuple[Any, ...]] = []
-        for start in range(0, len(valid_commits), UPSERT_BATCH_SIZE):
-            batch = valid_commits[start : start + UPSERT_BATCH_SIZE]
-            documents = [
-                f"Commit {c['sha'][:7]} by {c['author_name']} on {c['authored_at']}: {c['message']}"
-                for c in batch
-            ]
-            embeddings = _encode_passages(documents)
-            for c, doc, vec in zip(batch, documents, embeddings):
-                rows.append(
-                    (
-                        repo_id,
-                        c["sha"],
-                        c["author_name"],
-                        c["authored_at"],
-                        int(c["weekday"]),
-                        int(c["hour"]),
-                        int(c["files_changed"]),
-                        int(c["insertions"]),
-                        int(c["deletions"]),
-                        doc,
-                        _vector_literal(vec),
-                    )
-                )
+        documents = [
+            f"Commit {c['sha'][:7]} by {c['author_name']} on {c['authored_at']}: {c['message']}"
+            for c in valid_commits
+        ]
+        embeddings = _encode_passages(documents)
+        rows = [
+            (
+                repo_id,
+                c["sha"],
+                c["author_name"],
+                c["authored_at"],
+                int(c["weekday"]),
+                int(c["hour"]),
+                int(c["files_changed"]),
+                int(c["insertions"]),
+                int(c["deletions"]),
+                doc,
+                _vector_literal(vec),
+            )
+            for c, doc, vec in zip(valid_commits, documents, embeddings)
+        ]
         with get_connection() as conn:
             conn.execute("DELETE FROM commit_vectors WHERE repo_id = ?;", (repo_id,))
-            if rows:
+            for start in range(0, len(rows), 250):
                 conn.executemany(
                     """
                     INSERT INTO commit_vectors (
@@ -336,7 +365,7 @@ def index_commits(repo_id: int, commits: list[dict[str, Any]]) -> int:
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::vector);
                     """,
-                    rows,
+                    rows[start : start + 250],
                 )
         return len(valid_commits)
 
