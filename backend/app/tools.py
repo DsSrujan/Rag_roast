@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -45,8 +46,14 @@ def _build_github_citation_url(
     return f"{base}/blob/{branch}/{clean_path}#L{start_line}-L{end_line}"
 
 
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, Decimal):
+        return int(obj) if obj == int(obj) else float(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 def _json_str(payload: Any) -> str:
-    return json.dumps(payload, ensure_ascii=False)
+    return json.dumps(payload, ensure_ascii=False, default=_json_default)
 
 
 # ---------------------------------------------------------------------------
@@ -206,22 +213,21 @@ def _tool_get_commit_stats(
 ) -> ToolExecutionResult:
     repo_id = int(repo["id"])
     with get_connection() as conn:
-        totals = dict(
-            conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS total_commits,
-                    COUNT(DISTINCT author_name) AS unique_contributors,
-                    COALESCE(SUM(insertions), 0) AS total_insertions,
-                    COALESCE(SUM(deletions), 0) AS total_deletions,
-                    SUM(CASE WHEN hour >= 22 OR hour <= 4 THEN 1 ELSE 0 END) AS late_night_commits,
-                    SUM(CASE WHEN weekday IN (5, 6) THEN 1 ELSE 0 END) AS weekend_commits
-                FROM commits
-                WHERE repo_id = ?;
-                """,
-                (repo_id,),
-            ).fetchone()
-        )
+        totals_row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_commits,
+                COUNT(DISTINCT author_name) AS unique_contributors,
+                COALESCE(SUM(insertions), 0) AS total_insertions,
+                COALESCE(SUM(deletions), 0) AS total_deletions,
+                SUM(CASE WHEN hour >= 22 OR hour <= 4 THEN 1 ELSE 0 END) AS late_night_commits,
+                SUM(CASE WHEN weekday IN (5, 6) THEN 1 ELSE 0 END) AS weekend_commits
+            FROM commits
+            WHERE repo_id = ?;
+            """,
+            (repo_id,),
+        ).fetchone()
+        totals = {k: int(v or 0) for k, v in dict(totals_row).items()}
         peak_hour = conn.execute(
             """
             SELECT hour, COUNT(*) AS cnt

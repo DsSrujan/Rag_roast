@@ -174,7 +174,16 @@ def get_file_hotspots(repo_id: int, limit: int = 10) -> list[dict[str, Any]]:
             """,
             (repo_id, limit),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [
+        {
+            "file_path": row["file_path"],
+            "touch_count": int(row["touch_count"] or 0),
+            "insertions": int(row["insertions"] or 0),
+            "deletions": int(row["deletions"] or 0),
+            "total_churn": int(row["total_churn"] or 0),
+        }
+        for row in rows
+    ]
 
 
 def get_commit_heatmap(repo_id: int) -> list[dict[str, Any]]:
@@ -221,12 +230,13 @@ def get_contributor_stats(
                 COUNT(*) AS commits,
                 COALESCE(SUM(insertions), 0) AS insertions,
                 COALESCE(SUM(deletions), 0) AS deletions,
+                COALESCE(SUM(insertions + deletions), 0) AS total_churn,
                 SUM(CASE WHEN hour >= 22 OR hour <= 4 THEN 1 ELSE 0 END) AS late_night_commits,
                 SUM(CASE WHEN weekday IN (5, 6) THEN 1 ELSE 0 END) AS weekend_commits
             FROM commits
             WHERE repo_id = ?
             GROUP BY author_name
-            ORDER BY commits DESC, (insertions + deletions) DESC, author_name ASC
+            ORDER BY commits DESC, total_churn DESC, author_name ASC
             LIMIT ?;
             """,
             (repo_id, limit),
