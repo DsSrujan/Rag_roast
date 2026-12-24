@@ -108,7 +108,8 @@ function dispatchSseBlock(block: string, handlers: StreamHandlers): void {
       break;
     case "error":
       handlers.onError?.(
-        typeof payload.message === "string" ? payload.message : "Streaming error"
+        typeof payload.message === "string" ? payload.message : "Streaming error",
+        Boolean(payload.needs_api_key)
       );
       break;
     case "done":
@@ -168,7 +169,7 @@ async function consumeSsePost(
 }
 
 export function streamChat(
-  params: { repoId: number; message: string; history: ChatTurn[] },
+  params: { repoId: number; message: string; history: ChatTurn[]; apiKey?: string },
   handlers: StreamHandlers,
   signal?: AbortSignal
 ): Promise<void> {
@@ -178,6 +179,7 @@ export function streamChat(
       repo_id: params.repoId,
       message: params.message,
       history: params.history,
+      ...(params.apiKey ? { api_key: params.apiKey } : {}),
     },
     handlers,
     signal
@@ -185,7 +187,12 @@ export function streamChat(
 }
 
 export function streamRoast(
-  params: { repoId: number; intensity: RoastIntensity; anonymise: boolean },
+  params: {
+    repoId: number;
+    intensity: RoastIntensity;
+    anonymise: boolean;
+    apiKey?: string;
+  },
   handlers: StreamHandlers,
   signal?: AbortSignal
 ): Promise<void> {
@@ -195,6 +202,7 @@ export function streamRoast(
       repo_id: params.repoId,
       intensity: params.intensity,
       anonymise: params.anonymise,
+      ...(params.apiKey ? { api_key: params.apiKey } : {}),
     },
     handlers,
     signal

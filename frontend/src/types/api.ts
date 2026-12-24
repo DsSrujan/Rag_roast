@@ -2,8 +2,10 @@ export interface HealthResponse {
   status: string;
   database: {
     ok: boolean;
+    engine?: string;
     tables: string[];
   };
+  embeddings?: string;
   groq_configured: boolean;
 }
 
@@ -138,7 +140,7 @@ export interface StreamHandlers {
   onToken?: (token: string) => void;
   onCitations?: (citations: Citation[]) => void;
   onDone?: () => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, needsApiKey?: boolean) => void;
 }
 
 export interface RoomSummary {
@@ -199,4 +201,5 @@ export type RoomWsInboundEvent =
       type: "ai_error";
       stream_id: string;
       message: string;
+      needs_api_key?: boolean;
     };

@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   ArrowUp,
   ExternalLink,
   FileCode2,
@@ -13,8 +12,10 @@ import { FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from "
 import { Link, useNavigate } from "react-router-dom";
 import { createRoom, listRooms, streamChat } from "../api/client";
 import { CitationList } from "../components/CitationList";
+import { LlmErrorBox } from "../components/LlmErrorBox";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { ToolTraceList } from "../components/ToolTraceList";
+import { useApiKey } from "../context/ApiKeyContext";
 import type {
   ChatThreadMessage,
   ChatTurn,
@@ -55,6 +56,7 @@ export function ChatPage({
   const [streaming, setStreaming] = useState(false);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const { userApiKey, openKeyPanel } = useApiKey();
   const navigate = useNavigate();
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -163,7 +165,12 @@ export function ChatPage({
 
     try {
       await streamChat(
-        { repoId, message: prompt, history },
+        {
+          repoId,
+          message: prompt,
+          history,
+          apiKey: userApiKey || undefined,
+        },
         {
           onToolCall: (event) => {
             patchAssistant((msg) => {
@@ -196,12 +203,15 @@ export function ChatPage({
               citations,
             }));
           },
-          onError: (message) => {
+          onError: (message, needsApiKey) => {
             patchAssistant((msg) => ({
               ...msg,
               error: message,
               streaming: false,
             }));
+            if (needsApiKey ?? true) {
+              openKeyPanel(message);
+            }
           },
           onDone: () => {
             patchAssistant((msg) => ({
@@ -453,10 +463,7 @@ export function ChatPage({
                   <ToolTraceList toolCalls={msg.toolCalls ?? []} />
 
                   {msg.error ? (
-                    <div className="flex items-start gap-2 rounded border border-rust/40 bg-rust-soft px-3 py-2.5 text-xs text-rust">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>{msg.error}</span>
-                    </div>
+                    <LlmErrorBox message={msg.error} />
                   ) : msg.content ? (
                     <MarkdownRenderer content={msg.content} />
                   ) : msg.streaming ? (

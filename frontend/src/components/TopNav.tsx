@@ -1,5 +1,6 @@
-import { Flame, GitBranch, MessageSquareCode, Users, X } from "lucide-react";
+import { Flame, GitBranch, KeyRound, MessageSquareCode, Users, X } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
+import { useApiKey } from "../context/ApiKeyContext";
 import { useRoomSession } from "../context/RoomContext";
 import type { HealthResponse } from "../types/api";
 
@@ -11,6 +12,7 @@ interface TopNavProps {
 export function TopNav({ health, healthError }: TopNavProps) {
   const { activeRoomId, participants, wsStatus, unreadCount, leaveRoom } =
     useRoomSession();
+  const { userApiKey, promptReason, toggleKeyPanel } = useApiKey();
   const navigate = useNavigate();
 
   return (
@@ -101,6 +103,24 @@ export function TopNav({ health, healthError }: TopNavProps) {
         </div>
 
         <div className="flex items-center gap-2.5 font-mono text-[11px]">
+          <button
+            type="button"
+            onClick={toggleKeyPanel}
+            title="Optional: paste your own Groq API key if the shared free-tier key hits a limit"
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 transition-colors ${
+              promptReason
+                ? "border-rust bg-rust-soft text-rust"
+                : userApiKey
+                  ? "border-pine/40 bg-pine-soft text-pine"
+                  : "border-hairline bg-paper text-ink-muted hover:border-ink hover:text-ink"
+            }`}
+          >
+            <KeyRound className="h-3 w-3" />
+            <span>
+              {userApiKey ? "Using Own Key" : promptReason ? "Add Groq Key" : "API Key"}
+            </span>
+          </button>
+
           {healthError ? (
             <span className="inline-flex items-center gap-1.5 rounded border border-rust/40 bg-rust-soft px-2.5 py-1 text-rust">
               <span className="h-1.5 w-1.5 rounded-full bg-rust" />
@@ -110,7 +130,9 @@ export function TopNav({ health, healthError }: TopNavProps) {
             <>
               <span className="inline-flex items-center gap-1.5 rounded border border-pine/30 bg-pine-soft px-2.5 py-1 text-pine">
                 <span className="h-1.5 w-1.5 rounded-full bg-pine" />
-                SQLite + Chroma Ready
+                {health.database.engine === "supabase-postgres"
+                  ? "Supabase + pgvector Ready"
+                  : "SQLite + Chroma Ready"}
               </span>
               {!health.groq_configured && (
                 <span

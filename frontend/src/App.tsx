@@ -7,8 +7,10 @@ import {
   ingestRepo,
   listRepos,
 } from "./api/client";
+import { ApiKeyFallbackBar } from "./components/ApiKeyFallbackBar";
 import { RepoIntakeBar } from "./components/RepoIntakeBar";
 import { TopNav } from "./components/TopNav";
+import { ApiKeyProvider } from "./context/ApiKeyContext";
 import { RoomProvider } from "./context/RoomContext";
 import { ChatPage } from "./pages/ChatPage";
 import { RoastPage } from "./pages/RoastPage";
@@ -208,12 +210,14 @@ function AppRouterShell(props: AppLayoutProps) {
   const isRoomRoute = location.pathname.startsWith("/room/");
 
   return (
-    <RoomProvider
-      onRepoMatched={props.onSelectRepo}
-      isViewingRoomRoute={isRoomRoute}
-    >
-      <AppLayout {...props} isRoomRoute={isRoomRoute} />
-    </RoomProvider>
+    <ApiKeyProvider>
+      <RoomProvider
+        onRepoMatched={props.onSelectRepo}
+        isViewingRoomRoute={isRoomRoute}
+      >
+        <AppLayout {...props} isRoomRoute={isRoomRoute} />
+      </RoomProvider>
+    </ApiKeyProvider>
   );
 }
 
@@ -238,6 +242,7 @@ function AppLayout({
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
       <TopNav health={health} healthError={healthError} />
+      <ApiKeyFallbackBar />
       {!isRoomRoute && (
         <RepoIntakeBar
           repos={repos}

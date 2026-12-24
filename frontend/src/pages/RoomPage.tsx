@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowUp,
   Check,
@@ -15,6 +14,7 @@ import {
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { CitationList } from "../components/CitationList";
+import { LlmErrorBox } from "../components/LlmErrorBox";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { ToolTraceList } from "../components/ToolTraceList";
 import { useRoomSession } from "../context/RoomContext";
@@ -358,10 +358,7 @@ export function RoomPage() {
               <ToolTraceList toolCalls={activeAi.toolCalls} />
 
               {activeAi.error ? (
-                <div className="flex items-start gap-2 rounded border border-rust/40 bg-rust-soft px-3 py-2 text-xs text-rust">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{activeAi.error}</span>
-                </div>
+                <LlmErrorBox message={activeAi.error} />
               ) : activeAi.content ? (
                 <>
                   <MarkdownRenderer content={activeAi.content} />

@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   EyeOff,
   FileWarning,
   Flame,
@@ -14,8 +13,10 @@ import { getRepoStats, streamRoast } from "../api/client";
 import { CommitHeatmap } from "../charts/CommitHeatmap";
 import { ContributorChart } from "../charts/ContributorChart";
 import { CursedLeaderboard } from "../components/CursedLeaderboard";
+import { LlmErrorBox } from "../components/LlmErrorBox";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { ToolTraceList } from "../components/ToolTraceList";
+import { useApiKey } from "../context/ApiKeyContext";
 import type {
   RepoStatsResponse,
   RepoSummary,
@@ -39,6 +40,7 @@ const INTENSITIES: { value: RoastIntensity; label: string; hint: string }[] = [
 ];
 
 export function RoastPage({ repo, roastState, onUpdateRoast }: RoastPageProps) {
+  const { userApiKey, openKeyPanel } = useApiKey();
   const [stats, setStats] = useState<RepoStatsResponse | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState<string | null>(null);
@@ -113,7 +115,12 @@ export function RoastPage({ repo, roastState, onUpdateRoast }: RoastPageProps) {
 
     try {
       await streamRoast(
-        { repoId, intensity, anonymise },
+        {
+          repoId,
+          intensity,
+          anonymise,
+          apiKey: userApiKey || undefined,
+        },
         {
           onToolCall: (event) => {
             onUpdateRoast(repoId, (prev) => {
@@ -139,12 +146,15 @@ export function RoastPage({ repo, roastState, onUpdateRoast }: RoastPageProps) {
               content: prev.content + token,
             }));
           },
-          onError: (message) => {
+          onError: (message, needsApiKey) => {
             onUpdateRoast(repoId, (prev) => ({
               ...prev,
               error: message,
               streaming: false,
             }));
+            if (needsApiKey ?? true) {
+              openKeyPanel(message);
+            }
           },
           onDone: () => {
             onUpdateRoast(repoId, (prev) => ({
@@ -273,12 +283,7 @@ export function RoastPage({ repo, roastState, onUpdateRoast }: RoastPageProps) {
         <div className="mt-4">
           <ToolTraceList toolCalls={roastState.toolCalls} />
 
-          {roastState.error && (
-            <div className="flex items-start gap-2 rounded border border-rust/40 bg-rust-soft px-3.5 py-2.5 text-xs text-rust">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{roastState.error}</span>
-            </div>
-          )}
+          {roastState.error && <LlmErrorBox message={roastState.error} />}
 
           {roastState.content ? (
             <div className="rounded border border-hairline bg-paper/50 p-5">

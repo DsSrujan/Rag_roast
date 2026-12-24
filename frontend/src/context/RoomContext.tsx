@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { buildRoomWsUrl, getRoomDetail } from "../api/client";
+import { useApiKey } from "./ApiKeyContext";
 import type {
   RoomDetail,
   RoomMessage,
@@ -72,6 +73,11 @@ export function RoomProvider({
   const [unreadCount, setUnreadCount] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const { userApiKey, openKeyPanel } = useApiKey();
+  const openKeyPanelRef = useRef(openKeyPanel);
+  openKeyPanelRef.current = openKeyPanel;
+  const userApiKeyRef = useRef(userApiKey);
+  userApiKeyRef.current = userApiKey;
   const isViewingRoomRef = useRef(isViewingRoomRoute);
   isViewingRoomRef.current = isViewingRoomRoute;
 
@@ -245,6 +251,9 @@ export function RoomProvider({
                   error: data.message,
                 }
           );
+          if (data.needs_api_key ?? true) {
+            openKeyPanelRef.current(data.message);
+          }
           break;
       }
     };
@@ -277,6 +286,7 @@ export function RoomProvider({
         type: "chat",
         content: trimmed,
         ask_ai: askAi,
+        ...(userApiKeyRef.current ? { api_key: userApiKeyRef.current } : {}),
       })
     );
   }, []);
