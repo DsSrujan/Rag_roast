@@ -39,6 +39,20 @@ class Settings:
     database_url: str = field(
         default_factory=lambda: _normalize_database_url(os.getenv("DATABASE_URL"))
     )
+    cf_account_id: str = field(
+        default_factory=lambda: os.getenv("CF_ACCOUNT_ID", "").strip()
+    )
+    cf_api_token: str = field(
+        default_factory=lambda: os.getenv("CF_API_TOKEN", "").strip()
+    )
+    cf_embedding_model: str = field(
+        default_factory=lambda: os.getenv(
+            "CF_EMBEDDING_MODEL", "@cf/baai/bge-small-en-v1.5"
+        ).strip()
+    )
+    gemini_api_key: str = field(
+        default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip()
+    )
     hf_token: str = field(default_factory=lambda: os.getenv("HF_TOKEN", "").strip())
     groq_api_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", ""))
     groq_model: str = field(

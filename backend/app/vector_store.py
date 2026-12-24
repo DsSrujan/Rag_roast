@@ -1,7 +1,8 @@
-"""Vector store (Supabase pgvector or local ChromaDB) and embeddings (HF API or local BGE)."""
+"""Vector store (Supabase pgvector or local ChromaDB) and embeddings (Cloudflare/Gemini/HF or local BGE)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import math
 import os
@@ -22,9 +23,20 @@ CODE_COLLECTION_NAME = "code_chunks"
 COMMITS_COLLECTION_NAME = "commits"
 BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 UPSERT_BATCH_SIZE = 64
-HF_EMBED_BATCH_SIZE = 32
+REMOTE_EMBED_BATCH_SIZE = 32
+MAX_REMOTE_EMBED_CHARS = 1800
 
 _CHROMA_LOCK = threading.RLock()
+
+
+def _get_cf_credentials() -> tuple[str, str]:
+    account_id = (os.getenv("CF_ACCOUNT_ID") or settings.cf_account_id or "").strip()
+    api_token = (os.getenv("CF_API_TOKEN") or settings.cf_api_token or "").strip()
+    return account_id, api_token
+
+
+def _get_gemini_api_key() -> str:
+    return (os.getenv("GEMINI_API_KEY") or settings.gemini_api_key or "").strip()
 
 
 def _get_hf_token() -> str:
@@ -33,6 +45,11 @@ def _get_hf_token() -> str:
 
 def get_embedding_backend() -> str:
     """Return active embedding backend identifier for diagnostics."""
+    cf_account_id, cf_api_token = _get_cf_credentials()
+    if cf_account_id and cf_api_token:
+        return "cloudflare-workers-ai"
+    if _get_gemini_api_key():
+        return "gemini-embeddings"
     if _get_hf_token():
         return "huggingface-api"
     return "local-sentence-transformers"
@@ -57,41 +74,133 @@ def _pool_hf_embedding(item: Any) -> list[float]:
     return _l2_normalize([float(x) for x in item])
 
 
-def _encode_hf_batch(
+def _post_json_with_retry(
     client: httpx.Client,
     url: str,
-    headers: dict[str, str],
-    batch: list[str],
-) -> list[list[float]]:
-    """Request one embedding batch from Hugging Face Router API with transient retry."""
+    *,
+    headers: dict[str, str] | None,
+    payload: dict[str, Any],
+    provider_name: str,
+) -> Any:
+    """POST JSON payload with transient retry on rate limits, 5xx, and network timeouts."""
     last_err: Exception | None = None
     for attempt in range(3):
         try:
-            resp = client.post(
-                url,
-                headers=headers,
-                json={"inputs": batch, "options": {"wait_for_model": True}},
-            )
+            resp = client.post(url, headers=headers, json=payload)
             if resp.status_code in (429, 502, 503, 504) and attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
             if resp.status_code >= 400:
                 raise RuntimeError(
-                    f"Hugging Face Inference API error ({resp.status_code}): {resp.text[:300]}"
+                    f"{provider_name} error ({resp.status_code}): {resp.text[:300]}"
                 )
-            data = resp.json()
-            if not isinstance(data, list) or len(data) != len(batch):
-                raise RuntimeError(
-                    f"Unexpected Hugging Face embedding response shape: {type(data)}"
-                )
-            return [_pool_hf_embedding(row) for row in data]
+            return resp.json()
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             last_err = exc
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            raise RuntimeError(f"Hugging Face Inference API request failed: {exc}") from exc
-    raise RuntimeError(f"Hugging Face Inference API failed after retries: {last_err}")
+            raise RuntimeError(f"{provider_name} request failed: {exc}") from exc
+    raise RuntimeError(f"{provider_name} failed after retries: {last_err}")
+
+
+def _batched_parallel_encode(
+    texts: list[str],
+    encode_batch: Callable[[httpx.Client, list[str]], list[list[float]]],
+    *,
+    batch_size: int = REMOTE_EMBED_BATCH_SIZE,
+) -> list[list[float]]:
+    """Split texts into batches and embed with a shared httpx Client + bounded worker pool."""
+    if not texts:
+        return []
+    batches = [
+        texts[start : start + batch_size]
+        for start in range(0, len(texts), batch_size)
+    ]
+    with httpx.Client(timeout=60.0) as client:
+        if len(batches) == 1:
+            return encode_batch(client, batches[0])
+        with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
+            parts = list(pool.map(lambda b: encode_batch(client, b), batches))
+
+    vectors: list[list[float]] = []
+    for part in parts:
+        vectors.extend(part)
+    return vectors
+
+
+def _encode_via_cloudflare(texts: list[str]) -> list[list[float]]:
+    """Embed texts using Cloudflare Workers AI (@cf/baai/bge-small-en-v1.5, 384 dims, no card)."""
+    account_id, api_token = _get_cf_credentials()
+    if not account_id or not api_token:
+        raise RuntimeError(
+            "CF_ACCOUNT_ID and CF_API_TOKEN are required for Cloudflare Workers AI embeddings."
+        )
+
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+        f"/ai/run/{settings.cf_embedding_model}"
+    )
+    headers = {"Authorization": f"Bearer {api_token}"}
+
+    def encode_batch(client: httpx.Client, batch: list[str]) -> list[list[float]]:
+        clipped = [text[:MAX_REMOTE_EMBED_CHARS] or " " for text in batch]
+        body = _post_json_with_retry(
+            client,
+            url,
+            headers=headers,
+            payload={"text": clipped, "pooling": "cls"},
+            provider_name="Cloudflare Workers AI",
+        )
+        rows = (body.get("result") or {}).get("data") if isinstance(body, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(batch):
+            raise RuntimeError(
+                f"Unexpected Cloudflare Workers AI embedding response: {str(body)[:300]}"
+            )
+        return [_l2_normalize([float(x) for x in row]) for row in rows]
+
+    return _batched_parallel_encode(texts, encode_batch)
+
+
+def _encode_via_gemini(texts: list[str], *, task_type: str) -> list[list[float]]:
+    """Embed texts using Gemini gemini-embedding-001 truncated to 384 dims (free tier, no card)."""
+    api_key = _get_gemini_api_key()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured for Gemini embeddings.")
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-embedding-001:batchEmbedContents?key={api_key}"
+    )
+
+    def encode_batch(client: httpx.Client, batch: list[str]) -> list[list[float]]:
+        requests_payload = [
+            {
+                "model": "models/gemini-embedding-001",
+                "content": {"parts": [{"text": text[:6000] or " "}]},
+                "taskType": task_type,
+                "outputDimensionality": 384,
+            }
+            for text in batch
+        ]
+        body = _post_json_with_retry(
+            client,
+            url,
+            headers=None,
+            payload={"requests": requests_payload},
+            provider_name="Gemini Embeddings API",
+        )
+        items = body.get("embeddings") if isinstance(body, dict) else None
+        if not isinstance(items, list) or len(items) != len(batch):
+            raise RuntimeError(
+                f"Unexpected Gemini Embeddings API response: {str(body)[:300]}"
+            )
+        return [
+            _l2_normalize([float(x) for x in (item.get("values") or [])])
+            for item in items
+        ]
+
+    return _batched_parallel_encode(texts, encode_batch)
 
 
 def _encode_via_hf_api(texts: list[str]) -> list[list[float]]:
@@ -107,24 +216,22 @@ def _encode_via_hf_api(texts: list[str]) -> list[list[float]]:
         f"{settings.embedding_model}/pipeline/feature-extraction"
     )
     headers = {"Authorization": f"Bearer {token}"}
-    batches = [
-        texts[start : start + HF_EMBED_BATCH_SIZE]
-        for start in range(0, len(texts), HF_EMBED_BATCH_SIZE)
-    ]
 
-    with httpx.Client(timeout=60.0) as client:
-        if len(batches) <= 1:
-            return _encode_hf_batch(client, url, headers, batches[0]) if batches else []
-
-        with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
-            batch_vectors = list(
-                pool.map(lambda b: _encode_hf_batch(client, url, headers, b), batches)
+    def encode_batch(client: httpx.Client, batch: list[str]) -> list[list[float]]:
+        data = _post_json_with_retry(
+            client,
+            url,
+            headers=headers,
+            payload={"inputs": batch, "options": {"wait_for_model": True}},
+            provider_name="Hugging Face Inference API",
+        )
+        if not isinstance(data, list) or len(data) != len(batch):
+            raise RuntimeError(
+                f"Unexpected Hugging Face embedding response shape: {type(data)}"
             )
+        return [_pool_hf_embedding(row) for row in data]
 
-    vectors: list[list[float]] = []
-    for part in batch_vectors:
-        vectors.extend(part)
-    return vectors
+    return _batched_parallel_encode(texts, encode_batch)
 
 
 @lru_cache(maxsize=1)
@@ -138,7 +245,12 @@ def get_embedding_model() -> "SentenceTransformer":
 def _encode_passages(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
-    if _get_hf_token():
+    backend = get_embedding_backend()
+    if backend == "cloudflare-workers-ai":
+        return _encode_via_cloudflare(texts)
+    if backend == "gemini-embeddings":
+        return _encode_via_gemini(texts, task_type="RETRIEVAL_DOCUMENT")
+    if backend == "huggingface-api":
         return _encode_via_hf_api(texts)
 
     model = get_embedding_model()
@@ -152,8 +264,14 @@ def _encode_passages(texts: list[str]) -> list[list[float]]:
 
 
 def _encode_query(query: str) -> list[float]:
+    backend = get_embedding_backend()
+    if backend == "gemini-embeddings":
+        return _encode_via_gemini([query], task_type="RETRIEVAL_QUERY")[0]
+
     text = f"{BGE_QUERY_PREFIX}{query}" if "bge" in settings.embedding_model.lower() else query
-    if _get_hf_token():
+    if backend == "cloudflare-workers-ai":
+        return _encode_via_cloudflare([text])[0]
+    if backend == "huggingface-api":
         return _encode_via_hf_api([text])[0]
 
     model = get_embedding_model()

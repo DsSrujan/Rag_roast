@@ -3,7 +3,7 @@
 This setup runs RepoRoast at **$0/month** while staying safely within Render's 512 MB RAM limit:
 - **Database & Vector Store:** Supabase Postgres + `pgvector` (Free Tier)
 - **Backend API & WebSockets:** Render Web Service (Free Tier, `requirements-render.txt` — no PyTorch/ChromaDB)
-- **Embeddings:** Hugging Face Router Inference API (`BAAI/bge-small-en-v1.5` via free `HF_TOKEN`)
+- **Embeddings:** Cloudflare Workers AI (`@cf/baai/bge-small-en-v1.5`, 10,000 Neurons/day free, **no credit card**) or Gemini API (`GEMINI_API_KEY`)
 - **Frontend:** Cloudflare Pages (Free Tier)
 
 ---
@@ -18,9 +18,17 @@ This setup runs RepoRoast at **$0/month** while staying safely within Render's 5
 
 ---
 
-## 2. Hugging Face Token (Remote Embeddings)
-1. Go to [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) and create a free **Read** (or **Inference**) token (`hf_...`).
-2. When `HF_TOKEN` is set, [vector_store.py](file:///c:/Users/sruja/OneDrive/Desktop/rag_roast/backend/app/vector_store.py) embeds chunks via `https://router.huggingface.co/hf-inference/models/BAAI/bge-small-en-v1.5/pipeline/feature-extraction`, keeping backend RAM around ~100 MB.
+## 2. Remote Embeddings (Free, No Credit Card Required)
+Since PyTorch exceeds Render's 512 MB RAM limit, choose **either** zero-card remote provider below:
+
+### Option A — Cloudflare Workers AI (Recommended, already in your Cloudflare account)
+1. In **Cloudflare Dashboard → Workers & Pages** (right sidebar), copy your **Account ID**.
+2. Go to **My Profile → API Tokens → Create Token** (or **Workers AI → Use REST API → Create a Workers AI API Token**), using the **Workers AI** template (or `Account → Workers AI → Read & Edit`).
+3. Set **`CF_ACCOUNT_ID`** and **`CF_API_TOKEN`** in Render (`@cf/baai/bge-small-en-v1.5`, 384 dims, 10,000 Neurons/day free).
+
+### Option B — Google Gemini Embeddings (Single API key fallback)
+1. Create a free API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (no credit card).
+2. Set **`GEMINI_API_KEY`** in Render (uses `gemini-embedding-001` with `outputDimensionality: 384`).
 
 ---
 
@@ -33,14 +41,14 @@ This setup runs RepoRoast at **$0/month** while staying safely within Render's 5
    - **Health Check Path:** `/api/health`
 3. Set these Environment Variables in Render:
    - `DATABASE_URL` = your Supabase Session Pooler URI
-   - `HF_TOKEN` = `hf_...`
+   - `CF_ACCOUNT_ID` + `CF_API_TOKEN` *(or `GEMINI_API_KEY`)*
    - `GROQ_API_KEY` = `gsk_...`
    - `GROQ_MODEL` = `openai/gpt-oss-120b`
    - `FRONTEND_ORIGINS` = `https://<your-project>.pages.dev`
    - `FRONTEND_ORIGIN_REGEX` = `https://.*\.pages\.dev`
 4. Verify `https://<your-render-service>.onrender.com/api/health` returns:
    - `"database": {"ok": true, "engine": "supabase-postgres", ...}`
-   - `"embeddings": "huggingface-api"`
+   - `"embeddings": "cloudflare-workers-ai"` *(or `"gemini-embeddings"`)*
 
 ---
 
